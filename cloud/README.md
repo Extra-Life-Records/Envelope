@@ -93,6 +93,19 @@ outbound attachments or individual attachment download. Virus scan failures and
 unknown verdicts are quarantined without body/download access. Spam goes to Junk.
 SPF/DKIM/DMARC verdicts are retained. No permanent-delete endpoint exists.
 
+The `downloads/<part>` endpoint serves larger attachments in 1 MiB ranges. Each
+request checks current mailbox access, the message's quarantine status and the
+source S3 object's current identity. API and reader Lambda instances share a
+private, encrypted attachment cache. Its objects are eligible for expiration after
+one day; S3 removes them asynchronously. A crashed preparation claim can be
+replaced after 30 seconds. The cache is independent of the versioned mail bucket.
+Without `ATTACHMENT_CACHE_BUCKET`, older deployments use the direct MIME reader.
+
+For the live migration stack, apply the cache resources, API/reader roles and
+environment entries to the fresh deployed template, preserving its other
+resources, parameters and packaged code. See the deployment cautions in
+[MANUAL-SENDING.md](MANUAL-SENDING.md).
+
 Send claims are durable and uncertain outcomes never automatically retry.
 The UI persists the request reference across reloads and saves the draft first.
 SES acceptance, delivery, bounce and complaint are separate recorded states.

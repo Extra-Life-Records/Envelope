@@ -82,6 +82,22 @@ class MailTests(unittest.TestCase):
     def test_quarantine_cannot_download(self):
         self.deliver(virus='FAIL');rows=self.call(query={'folder':'Junk'})['messages'];self.assertEqual(len(rows),1)
         with self.assertRaises(service.Denied):self.call(path='/mailboxes/one/messages/'+rows[0]['id'])
+
+    def test_cached_download_rechecks_current_assignment_and_quarantine(self):
+        self.deliver()
+        mid = self.call()['messages'][0]['id']
+        self.assign('one', 'alice')
+        path = f'/mailboxes/one/messages/{mid}/downloads/2'
+        self.s3.create_bucket(Bucket='fixture-attachment-cache', CreateBucketConfiguration={'LocationConstraint':'eu-west-1'})
+        with patch.dict(os.environ, ATTACHMENT_CACHE_BUCKET='fixture-attachment-cache'):
+            self.assertEqual(self.call('alice', path=path)['name'], 'sample.txt')
+            self.assign('one', 'bob')
+            with self.assertRaises(service.Denied):
+                self.call('alice', path=path, query={'offset':'1'})
+            self.table.update_item(Key={'pk':'one#first','sk':'MSG#'+mid}, UpdateExpression='SET quarantined=:yes',
+                                   ExpressionAttributeValues={':yes':True})
+            with self.assertRaises(service.Denied):
+                self.call('bob', path=path, query={'offset':'1'})
     def test_disabled_revokes_current_session(self):
         self.assign('one','alice');self.table.update_item(Key={'pk':'one','sk':'META'},UpdateExpression='SET #s=:s',ExpressionAttributeNames={'#s':'state'},ExpressionAttributeValues={':s':'Disabled'})
         with self.assertRaises(service.Denied):self.call('alice')
