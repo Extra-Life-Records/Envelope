@@ -17,6 +17,7 @@ from email.policy import default
 from email.utils import getaddresses, formatdate, make_msgid
 
 import boto3
+import attachment_downloads
 import mailboxes
 from boto3.dynamodb.conditions import Key
 from botocore.exceptions import ClientError
@@ -573,16 +574,21 @@ def list_messages(table, s3, pk, query, unread=False, untriaged=False):
 def read_message(s3, row, tail, query=None):
     """GET one message (tail = messages/<id>) or attachment (messages/<id>/attachments/<n>)."""
     if row.get('quarantined'): raise Denied('Message quarantined: virus scan did not pass')
-    raw = read_raw(s3, row)
     if len(tail) == 2:
+        raw = read_raw(s3, row)
         if row.get('kind') == 'draft': return {**public(row), 'draft': json.loads(raw)}
         return {**public(row), **parse(raw)}
     if len(tail) == 4 and tail[2] == 'attachments' and tail[3].isdigit():
-        return attachment(raw, int(tail[3]))
+        return attachment(read_raw(s3, row), int(tail[3]))
     if len(tail) == 4 and tail[2] == 'downloads' and tail[3].isdigit():
         # Auth is checked again for every chunk. No public/signed file URL and no
         # Lambda/API Gateway response larger than their buffered payload limits.
-        return attachment_chunk(raw, int(tail[3]), (query or {}).get('offset', '0'))
+        offset = (query or {}).get('offset', '0')
+        part = int(tail[3])
+        if cache := os.environ.get('ATTACHMENT_CACHE_BUCKET'):
+            return attachment_downloads.download(s3, cache, os.environ['BUCKET'], row, part,
+                                                  chunk_offset(offset), MAX_RAW, prepare_attachment)
+        return attachment_chunk(read_raw(s3, row), part, offset)
     raise ValueError('Unknown endpoint')
 
 
@@ -595,20 +601,25 @@ def attachment(raw, wanted):
     raise Denied('Attachment unavailable')
 
 
-def attachment_chunk(raw, wanted, offset):
+def chunk_offset(offset):
     if not isinstance(offset, str) or not re.fullmatch(r'0|[1-9][0-9]{0,8}', offset):
         raise ValueError('Invalid attachment offset')
-    offset = int(offset)
+    return int(offset)
+
+
+def prepare_attachment(raw, wanted):
     for index, part in enumerate(message_from_bytes(raw, policy=default).walk()):
         if index == wanted and (part.get_filename() or part.get_content_disposition() == 'attachment'):
             payload = part.get_payload(decode=True) or b''
-            if offset > len(payload): raise ValueError('Attachment offset exceeds size')
-            chunk = payload[offset:offset + 1024 * 1024]
-            following = offset + len(chunk)
-            return {'name': part.get_filename() or 'attachment', 'data': base64.b64encode(chunk).decode(),
-                    'size': len(payload), 'offset': offset, 'sha256': hashlib.sha256(payload).hexdigest(),
-                    'next_offset': following if following < len(payload) else None}
+            return part.get_filename() or 'attachment', payload, hashlib.sha256(payload).hexdigest()
     raise Denied('Attachment unavailable')
+
+
+def attachment_chunk(raw, wanted, offset):
+    offset = chunk_offset(offset)
+    name, payload, digest = prepare_attachment(raw, wanted)
+    length = attachment_downloads.bounds(offset, len(payload))
+    return attachment_downloads.response(name, len(payload), digest, offset, payload[offset:offset + length])
 
 
 def api(event, context):

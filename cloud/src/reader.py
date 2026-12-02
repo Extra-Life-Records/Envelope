@@ -141,7 +141,7 @@ def dispatch(table, s3, method, path, query, data=None, scopes=(READ,), imap_ope
             return service.list_messages(table, s3, service.partition(item), query,
                                          unread=query.get('unread') == '1', untriaged=query.get('untriaged') == '1')
         if len(tail) in (2, 4) and tail[0] == 'messages':
-            return service.read_message(s3, service.message(table, item, tail[1]), tail)
+            return service.read_message(s3, service.message(table, item, tail[1]), tail, query)
         raise ValueError('Unknown endpoint')
     if tail == ['drafts']:
         return draft(table, s3, item, data)

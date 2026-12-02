@@ -172,6 +172,46 @@ Resources:
             Status: Enabled
             NoncurrentVersionExpiration: {NoncurrentDays: 35}
             AbortIncompleteMultipartUpload: {DaysAfterInitiation: 1}
+  AttachmentCache:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: RetainExceptOnCreate
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
+      LifecycleConfiguration:
+        Rules:
+          - {Id: ExpirePreparedAttachments, Status: Enabled, ExpirationInDays: 1}
+  AttachmentCacheTransport:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref AttachmentCache
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource: [!GetAtt AttachmentCache.Arn, !Sub '${AttachmentCache.Arn}/*']
+            Condition: {Bool: {'aws:SecureTransport': 'false'}}
+  AttachmentCacheAccess:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: s3:ListBucket
+            Resource: !GetAtt AttachmentCache.Arn
+          - Effect: Allow
+            Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
+            Resource: !Sub '${AttachmentCache.Arn}/v1/*'
   MailBucketPolicy:
     Type: AWS::S3::BucketPolicy
     Properties:
@@ -288,6 +328,7 @@ Resources:
       ReservedConcurrentExecutions: !If [ReserveApiCapacity, !Ref ApiReservedConcurrency, !Ref 'AWS::NoValue']
       Environment:
         Variables:
+          ATTACHMENT_CACHE_BUCKET: !Ref AttachmentCache
           SENDING_ENABLED: !Ref SendingEnabled
           CONFIGURATION_SET: !Ref SendingConfiguration
           MCP_ENABLED: !Ref McpEnabled
@@ -297,6 +338,7 @@ Resources:
           MCP_CLIENT_IDS: !If [McpOn, !Join [',', [!Ref McpClient, !Ref McpSecondClient]], '']
           EXTERNAL_SECRET: !If [McpExternalOn, !Ref ExternalMailboxesSecret, '']
       Policies:
+        - !Ref AttachmentCacheAccess
         - DynamoDBCrudPolicy: {TableName: !Ref MailTable}
         - S3CrudPolicy: {BucketName: !Ref MailBucket}
         - !If
@@ -593,9 +635,10 @@ Resources:
       Handler: reader.api
       MemorySize: 512
       Environment:
-        Variables: {READER_CLIENT_ID: !Ref ReaderClient, READER_MAILBOXES: !Ref ReaderMailboxes,
+        Variables: {READER_CLIENT_ID: !Ref ReaderClient, READER_MAILBOXES: !Ref ReaderMailboxes, ATTACHMENT_CACHE_BUCKET: !Ref AttachmentCache,
                     EXTERNAL_SECRET: !Ref ExternalMailboxesSecret}
       Policies:
+        - !Ref AttachmentCacheAccess
         - Statement:
             # Mailbox META rows, mail rows and external#<name> triage rows only;
             # ADMIN and RECEIPT stay unreadable.
